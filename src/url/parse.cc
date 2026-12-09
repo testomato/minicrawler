@@ -6,6 +6,8 @@
 #include <string>
 #include <arpa/inet.h>
 #ifdef HAVE_LIBICUUC
+// Only the C API is used; the C++ API of ICU 75+ needs C++17
+#define U_SHOW_CPLUSPLUS_API 0
 #include <unicode/uidna.h>
 #endif
 

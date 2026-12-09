@@ -31,31 +31,16 @@ AC_PROG_AWK
 AC_CHECK_LIB([dl], [dlopen])
 AC_CHECK_LIB([cares], [ares_init], [], AC_MSG_ERROR([Unable to find c-ares dev files! apt install libcares-dev]))
 AC_CHECK_LIB([z], [inflate], [], AC_MSG_ERROR([Unable to find zlib dev files! apt install zlib1g-dev]))
-AC_CHECK_LIB([icuuc], [uidna_nameToASCII_63], [],
-    AC_CHECK_LIB([icuuc], [uidna_nameToASCII_64], [],
-        AC_CHECK_LIB([icuuc], [uidna_nameToASCII_65], [],
-            AC_CHECK_LIB([icuuc], [uidna_nameToASCII_66], [],
-                AC_CHECK_LIB([icuuc], [uidna_nameToASCII_67], [],
-                    AC_CHECK_LIB([icuuc], [uidna_nameToASCII_68], [],
-                        AC_CHECK_LIB([icuuc], [uidna_nameToASCII_69], [],
-                            AC_CHECK_LIB([icuuc], [uidna_nameToASCII_70], [],
-                                AC_CHECK_LIB([icuuc], [uidna_nameToASCII_71], [],
-                                    AC_CHECK_LIB([icuuc], [uidna_nameToASCII_72], [],
-                                        AC_CHECK_LIB([icuuc], [uidna_nameToASCII_73], [],
-                                            AC_CHECK_LIB([icuuc], [uidna_nameToASCII_74], [],
-                                                AC_MSG_WARN([Unable to find libicuuc library! apt install libicu-dev!])
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-            )
-        )
-    )
-)
+# The ICU headers rename uidna_openUTS46 to its versioned symbol, so a link test finds any ICU version.
+icu_save_LIBS="$LIBS"
+LIBS="-licuuc $LIBS"
+AC_MSG_CHECKING([for uidna_openUTS46 in -licuuc])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <unicode/uidna.h>]], [[UErrorCode error = U_ZERO_ERROR; uidna_close(uidna_openUTS46(0, &error));]])],
+    [AC_MSG_RESULT([yes])
+     AC_DEFINE([HAVE_LIBICUUC], [1], [Define to 1 if you have the `icuuc' library (-licuuc).])],
+    [AC_MSG_RESULT([no])
+     LIBS="$icu_save_LIBS"
+     AC_MSG_WARN([Unable to find libicuuc library! apt install libicu-dev!])])
 AC_SEARCH_LIBS([iconv], [iconv], [], AC_MSG_ERROR([Unable to find iconv dev files! apt install libiconv-dev]))
 
 AC_ARG_WITH([ssl],
