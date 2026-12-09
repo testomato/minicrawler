@@ -7,6 +7,7 @@ enum {
 	DEFAULT_TIMEOUT = 5,
 	DEFAULT_DELAY = 100,
 	MAX_REDIRECTS = 21,
+	MAX_INTERIM_RESPONSES = 10,
 };
 // 2 MiB is enough for 99.9% requests, 10 MiB for 99.99%, see https://bigquery.cloud.google.com/results/www-testomato-com:bquijob_78729d01_157d7e26b6c
 
@@ -23,6 +24,7 @@ struct challenge {
 typedef struct {
 	nghttp2_session *session;
 	int32_t stream_id;
+	int in_response_headers; // the header block being received describes the response
 } http2_session_data;
 #endif
 

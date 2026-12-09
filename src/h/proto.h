@@ -35,6 +35,11 @@ time_t timegm(struct tm *tm);
 mcrawler_url_func get_url_callbacks();
 void reset_url(mcrawler_url *u);
 
+#ifdef HAVE_LIBNGHTTP2
+int http2_on_begin_headers_callback(nghttp2_session *session, const nghttp2_frame *frame, void *user_data);
+int http2_on_header_callback(nghttp2_session *session, const nghttp2_frame *frame, const uint8_t *name, size_t namelen, const uint8_t *value, size_t valuelen, uint8_t flags, void *user_data);
+#endif
+
 // converthtml2text.c
 int converthtml2text(char *s, int len);
 
@@ -71,6 +76,8 @@ void parse_authchallenge(mcrawler_url *u, char *challenge);
 // http1.c
 typedef void (*header_callback)(const char *name, char *value, void *);
 unsigned char *find_head_end(unsigned char *s, const size_t len);
+int is_interim_status(const int status);
+int is_interim_head(const unsigned char *s, const size_t len);
 int parsehead(const unsigned char *s, const size_t len, int *status, header_callback header_callback, void *data, int index);
 int eatchunk(mcrawler_url *u);
 

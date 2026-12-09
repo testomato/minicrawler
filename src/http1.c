@@ -22,6 +22,27 @@ unsigned char *find_head_end(unsigned char *s, const size_t len) {
 	return nn == 2 ? &s[i] : NULL;
 }
 
+/**
+ * Returns 1 for an interim 1xx status (e.g. 103 Early Hints), which precedes the final response.
+ * 101 Switching Protocols is not interim: it ends the HTTP/1.1 exchange.
+ * @see https://www.rfc-editor.org/rfc/rfc9110#section-15.2
+ */
+int is_interim_status(const int status) {
+	return status >= 100 && status < 200 && status != 101;
+}
+
+static void ignore_header(const char *name, char *value, void *data) {
+}
+
+/**
+ * Returns 1 when the head is an interim 1xx response.
+ * The status is read by parsehead(), so a head is never interim here and final there.
+ */
+int is_interim_head(const unsigned char *s, const size_t len) {
+	int status = 0;
+	return parsehead(s, len, &status, ignore_header, NULL, -1) == 0 && is_interim_status(status);
+}
+
 
 /**
  * @see https://www.ietf.org/rfc/rfc2616.txt

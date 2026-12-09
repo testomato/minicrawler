@@ -1007,13 +1007,20 @@ static void header_cb(const char *name, char *value, void *data);
 /**
  * Received header from server
  */
-static int http2_on_header_callback(nghttp2_session *session, const nghttp2_frame *frame, const uint8_t *name, size_t namelen, const uint8_t *value, size_t valuelen, uint8_t flags, void *user_data) {
+int http2_on_header_callback(nghttp2_session *session, const nghttp2_frame *frame, const uint8_t *name, size_t namelen, const uint8_t *value, size_t valuelen, uint8_t flags, void *user_data) {
 	mcrawler_url *u = (mcrawler_url *)user_data;
 	http2_session_data *session_data = (http2_session_data *)u->http2_session;
 	switch (frame->hd.type) {
 		case NGHTTP2_HEADERS:
-			if (frame->headers.cat == NGHTTP2_HCAT_RESPONSE &&
+			if (session_data->in_response_headers &&
 					session_data->stream_id == frame->hd.stream_id) {
+				if (is_interim_status(u->status)) {
+					if (namelen != 7 || memcmp(name, ":status", 7)) {
+						break; // headers of an interim response, e.g. the Link hints of 103, do not describe the final one
+					}
+					buf_set_len(u, 0); // the final response replaces the interim one
+					u->headlen = 0;
+				}
 				debugf("[%d] header: %s: %s\n", u->index, name, value);
 				char *val = strdup((const char *)value);
 				header_cb((const char *)name, val, user_data);
@@ -1070,6 +1077,9 @@ static int http2_on_stream_close_callback(nghttp2_session *session, int32_t stre
 			if (rv) {
 				return NGHTTP2_ERR_CALLBACK_FAILURE;
 			}
+		} else if (is_interim_status(u->status)) {
+			sprintf(u->error_msg, "Connection closed after an interim 1xx response");
+			set_atomic_int(&u->state, MCURL_S_ERROR);
 		} else {
 			debugf("[%d] HTTP2 stream %d closes successfuly\n", u->index, stream_id);
 			set_atomic_int(&u->state, MCURL_S_DOWNLOADED);
@@ -1169,8 +1179,17 @@ static int http2_on_error_callback(nghttp2_session *session, const char *msg, si
 }
 #endif
 
-static int http2_on_begin_headers_callback(nghttp2_session *session, const nghttp2_frame *frame, void *user_data) {
+int http2_on_begin_headers_callback(nghttp2_session *session, const nghttp2_frame *frame, void *user_data) {
 	mcrawler_url *u = (mcrawler_url *)user_data;
+	http2_session_data *session_data = (http2_session_data *)u->http2_session;
+	if (frame->hd.type == NGHTTP2_HEADERS && frame->hd.stream_id == session_data->stream_id) {
+		// nghttp2 categorizes the final response after an interim 1xx one as NGHTTP2_HCAT_HEADERS, the same as trailers
+		const int after_interim = frame->headers.cat == NGHTTP2_HCAT_HEADERS && is_interim_status(u->status);
+		session_data->in_response_headers = frame->headers.cat == NGHTTP2_HCAT_RESPONSE || after_interim;
+		if (after_interim) {
+			u->timing.firstbyte = 0; // the time to first byte belongs to the final response
+		}
+	}
 	if (!u->timing.firstbyte) {
 		u->timing.lastread = u->timing.firstbyte = get_time_int();
 	}
@@ -1811,6 +1830,43 @@ static ssize_t try_read(mcrawler_url *u) {
 	return read;
 }
 
+/**
+ * Parses the final response head once it is complete, skipping the interim 1xx heads before it.
+ * The interim heads stay in the buffer until then and are counted again on every read, which keeps their number capped without extra state.
+ */
+static void find_final_head(mcrawler_url *u, const ssize_t t) {
+	unsigned char *head_end, *buf = buf_p(u);
+	size_t offset = 0;
+	int interim = 0;
+	while ((head_end = find_head_end(buf + offset, buf_len(u) - offset))) {
+		const size_t headlen = head_end - (buf + offset);
+		if (!is_interim_head(buf + offset, headlen)) {
+			if (offset > 0) {
+				// headlen and the body offsets assume the final head starts at offset 0
+				memmove(buf, buf + offset, buf_len(u) - offset);
+				buf_set_len(u, buf_len(u) - offset);
+			}
+			debugf("[%d] Found head end\n", u->index);
+			u->headlen = headlen;
+			parsehead(buf, u->headlen, &u->status, header_cb, (void *)u, u->index);
+			return;
+		}
+		if (++interim > MAX_INTERIM_RESPONSES) {
+			sprintf(u->error_msg, "Too many interim 1xx responses");
+			set_atomic_int(&u->state, MCURL_S_ERROR);
+			return;
+		}
+		offset += headlen;
+	}
+
+	if (interim > 0 && t == MCURL_IO_EOF) {
+		sprintf(u->error_msg, "Connection closed after an interim 1xx response");
+		set_atomic_int(&u->state, MCURL_S_ERROR);
+	} else if (interim > 0 && offset == buf_len(u)) {
+		u->timing.firstbyte = 0; // the time to first byte belongs to the final response, which has not started yet
+	}
+}
+
 /** cti odpoved
  */
 static void readreply(mcrawler_url *u) {
@@ -1833,11 +1889,8 @@ static void readreply(mcrawler_url *u) {
 
 	debugf("[%d] Read %zd bytes; buf_len = %zd; chunked = %d\n", u->index, t, buf_len(u), !!u->chunked);
 
-	unsigned char *head_end, *buf = buf_p(u);
-	if (u->headlen == 0 && (head_end = find_head_end(buf, buf_len(u)))) {
-		debugf("[%d] Found head end\n", u->index);
-		u->headlen = head_end - buf;
-		parsehead(buf, u->headlen, &u->status, header_cb, (void *)u, u->index);
+	if (u->headlen == 0) {
+		find_final_head(u, t);
 	}
 	
 	// u->chunked is set in parsehead()
@@ -1898,7 +1951,12 @@ static void readreply_http2(mcrawler_url *u) {
 			if (t == MCURL_IO_EOF && nghttp2_session_want_read(session_data->session) == 0 &&
 					nghttp2_session_want_write(session_data->session) == 0) {
 
-				set_atomic_int(&u->state, MCURL_S_DOWNLOADED);
+				if (is_interim_status(u->status)) {
+					sprintf(u->error_msg, "Connection closed after an interim 1xx response");
+					set_atomic_int(&u->state, MCURL_S_ERROR);
+				} else {
+					set_atomic_int(&u->state, MCURL_S_DOWNLOADED);
+				}
 			} else {
 				set_atomic_int(&u->rw, 1<<MCURL_RW_WANT_READ | 1<<MCURL_RW_WANT_WRITE);
 			}
